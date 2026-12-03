@@ -96,6 +96,35 @@ function fontOf(item: Painted) {
   return { "font-size": item.size, "font-family": item.fontFamily, "font-weight": item.fontWeight, "letter-spacing": `${item.tracking}em`, "text-anchor": item.anchor };
 }
 
+const BLOCKED_SVG_TAGS = new Set(["script", "foreignobject", "iframe", "object", "embed"]);
+
+/**
+ * Parse MathJax's locally-generated SVG markup into a sanitized DOM subtree
+ * instead of assigning raw HTML via `innerHTML`.
+ */
+function mountMathSvg(holder: HTMLElement, markup: string): void {
+  const parsed = new DOMParser().parseFromString(markup, "image/svg+xml");
+  const root = parsed.documentElement;
+  if (!root || root.tagName.toLowerCase() !== "svg" || parsed.querySelector("parsererror")) {
+    holder.replaceChildren();
+    return;
+  }
+  const elements = [root, ...root.querySelectorAll("*")];
+  for (const el of elements) {
+    if (BLOCKED_SVG_TAGS.has(el.tagName.toLowerCase())) {
+      el.remove();
+      continue;
+    }
+    for (const attr of [...el.attributes]) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on") || ((name === "href" || name === "xlink:href") && /^\s*javascript:/i.test(attr.value))) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+  holder.replaceChildren(document.importNode(root, true));
+}
+
 function createPath(): SVGElement {
   return svg("path", { "stroke-linecap": "round", "stroke-linejoin": "round" });
 }
@@ -212,7 +241,7 @@ const DRAWABLE_KINDS: Record<DrawableKind, KindRenderer> = {
       const holder = element.firstElementChild as HTMLElement;
       if (live.signature !== item.latex) {
         live.signature = item.latex ?? "";
-        holder.innerHTML = typeset(item.latex ?? "").svg;
+        mountMathSvg(holder, typeset(item.latex ?? "").svg);
       }
       const svgElement = holder.firstElementChild;
       if (svgElement) setAttributes(svgElement as SVGElement, { width: w, height: h });

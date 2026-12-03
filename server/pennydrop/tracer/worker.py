@@ -1,4 +1,5 @@
 import ast
+import builtins
 import dataclasses
 import json
 import math
@@ -26,6 +27,154 @@ hidden_names = frozenset()
 MAX_LIST_ITEMS = 64
 MAX_TEXT = 200
 MAX_STDOUT = 10000
+
+SAFE_IMPORTS = frozenset({
+    "bisect",
+    "collections",
+    "copy",
+    "dataclasses",
+    "decimal",
+    "enum",
+    "fractions",
+    "functools",
+    "heapq",
+    "itertools",
+    "math",
+    "operator",
+    "random",
+    "re",
+    "statistics",
+    "string",
+    "typing",
+})
+
+_SAFE_BUILTIN_NAMES = (
+    "None",
+    "True",
+    "False",
+    "Ellipsis",
+    "NotImplemented",
+    "__build_class__",
+    "abs",
+    "all",
+    "any",
+    "ascii",
+    "bin",
+    "bool",
+    "bytearray",
+    "bytes",
+    "callable",
+    "chr",
+    "classmethod",
+    "complex",
+    "dict",
+    "divmod",
+    "enumerate",
+    "filter",
+    "float",
+    "format",
+    "frozenset",
+    "hash",
+    "hex",
+    "id",
+    "int",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "list",
+    "map",
+    "max",
+    "min",
+    "next",
+    "object",
+    "oct",
+    "ord",
+    "pow",
+    "print",
+    "property",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "slice",
+    "sorted",
+    "staticmethod",
+    "str",
+    "sum",
+    "super",
+    "tuple",
+    "zip",
+    "Exception",
+    "ArithmeticError",
+    "AssertionError",
+    "AttributeError",
+    "EOFError",
+    "FloatingPointError",
+    "GeneratorExit",
+    "ImportError",
+    "IndexError",
+    "KeyError",
+    "LookupError",
+    "MemoryError",
+    "NameError",
+    "NotImplementedError",
+    "OverflowError",
+    "PermissionError",
+    "RecursionError",
+    "RuntimeError",
+    "StopIteration",
+    "SyntaxError",
+    "TypeError",
+    "UnboundLocalError",
+    "UnicodeError",
+    "ValueError",
+    "ZeroDivisionError",
+)
+
+_FORBIDDEN_ATTRS = frozenset({
+    "__bases__",
+    "__builtins__",
+    "__class__",
+    "__closure__",
+    "__code__",
+    "__delattr__",
+    "__dict__",
+    "__getattribute__",
+    "__globals__",
+    "__import__",
+    "__loader__",
+    "__mro__",
+    "__reduce__",
+    "__reduce_ex__",
+    "__setattr__",
+    "__spec__",
+    "__subclasses__",
+})
+
+
+def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):  # noqa: A002
+    if level != 0:
+        raise ImportError("relative imports are not allowed in traced code")
+    parts = name.split(".")
+    if not parts[0] or parts[0] not in SAFE_IMPORTS or any(not part or part.startswith("_") for part in parts):
+        raise ImportError(f"import of '{name}' is not allowed in traced code")
+    if fromlist and any(not isinstance(item, str) or item.startswith("_") for item in fromlist):
+        raise ImportError(f"private import from '{name}' is not allowed in traced code")
+    return builtins.__import__(name, globals, locals, fromlist, 0)
+
+
+SAFE_BUILTINS = {
+    **{name: getattr(builtins, name) for name in _SAFE_BUILTIN_NAMES if hasattr(builtins, name)},
+    "__import__": _safe_import,
+}
+
+
+def _validate_source_ast(tree):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in _FORBIDDEN_ATTRS:
+            raise PermissionError(f"access to '{node.attr}' is not allowed in traced code")
 
 
 class TraceDeadline(BaseException):
@@ -180,8 +329,7 @@ def snapshot(value, depth=0):
     return repr(value)[:MAX_TEXT]
 
 
-def comprehension_only_names(source):
-    tree = ast.parse(source)
+def comprehension_only_names(tree):
     targets = [name for node in ast.walk(tree) if isinstance(node, ast.comprehension) for name in ast.walk(node.target) if isinstance(name, ast.Name)]
     owned = {id(name) for name in targets}
     elsewhere = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and id(node) not in owned}
@@ -254,9 +402,11 @@ def main():
     error = None
     sys.stdout = capture
     try:
-        namespace = {"__name__": "__traced__"}
-        hidden_names = comprehension_only_names(request["source"])
-        exec(compile(request["source"], USER_FILE, "exec"), namespace)  # noqa: S102
+        tree = ast.parse(request["source"], filename=USER_FILE)
+        _validate_source_ast(tree)
+        namespace = {"__name__": "__traced__", "__builtins__": SAFE_BUILTINS}
+        hidden_names = comprehension_only_names(tree)
+        exec(compile(tree, USER_FILE, "exec"), namespace)  # noqa: S102
         if request["entry"] not in namespace:
             raise NameError(f"the source defines no function named '{request['entry']}'")
         sys.settrace(trace_calls)
