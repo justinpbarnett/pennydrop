@@ -11,7 +11,8 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.datastructures import UploadFile as MultipartFile
 from starlette.middleware.gzip import GZipMiddleware
 
 from .asks import AskRequest, FromStep
@@ -283,12 +284,26 @@ def create_app(services: Services) -> FastAPI:
 
 
 async def _read_ask(request: Request) -> tuple[AskFields, bytes | None]:
-    if not request.headers.get("content-type", "").startswith("multipart/"):
-        return AskFields.model_validate(await request.json()), None
-    form = await request.form()
-    raw = {key: json.loads(value) if key == "from" else value for key, value in form.items() if key != "audio" and value != ""}
-    audio = form.get("audio")
-    return AskFields.model_validate(raw), (await audio.read() if audio else None)
+    media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    try:
+        if media_type != "multipart/form-data":
+            return AskFields.model_validate_json(await request.body()), None
+        async with request.form() as form:
+            raw = {key: value for key, value in form.items() if key != "audio" and value != ""}
+            if "from" in raw:
+                try:
+                    raw["from"] = json.loads(raw["from"])
+                except (TypeError, ValueError) as error:
+                    raise HTTPException(422, "`from` must contain a JSON object with `lesson_id` and `step`") from error
+            audio = form.get("audio") or None
+            if audio is not None and not isinstance(audio, MultipartFile):
+                raise HTTPException(422, "`audio` must be an uploaded file that holds speech")
+            return AskFields.model_validate(raw), (await audio.read() if audio is not None else None)
+    except ValidationError as error:
+        issue = error.errors(include_input=False)[0]
+        field = ".".join(map(str, issue["loc"]))
+        detail = f"`{field}`: {issue['msg']}" if field else issue["msg"]
+        raise HTTPException(422, detail) from error
 
 
 async def _server_sent(events: AsyncIterator[tuple[str, dict[str, Any]]]) -> AsyncIterator[str]:

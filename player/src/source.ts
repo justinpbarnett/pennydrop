@@ -41,10 +41,12 @@ export async function listLessons(): Promise<LessonListing[]> {
 
 export function streamLesson(id: string, sink: LessonSink, received: () => number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
     const events = new EventSource(`/api/lessons/${id}/events`);
     let finished = false;
     const finish = () => {
       finished = true;
+      signal?.removeEventListener("abort", finish);
       events.close();
       resolve();
     };
@@ -73,10 +75,12 @@ export function streamLesson(id: string, sink: LessonSink, received: () => numbe
   });
 }
 
-async function loadStatic(id: string, sink: LessonSink): Promise<void> {
-  const response = await fetch(`/lessons/${id}.jsonl`);
+async function loadStatic(id: string, sink: LessonSink, signal?: AbortSignal): Promise<void> {
+  const response = await fetch(`/lessons/${id}.jsonl`, { signal });
   if (!response.ok) throw new Error(`no lesson "${id}": the server and /lessons/${id}.jsonl both failed`);
-  const source = parseJsonl(id, await response.text());
+  const body = await response.text();
+  if (signal?.aborted) return;
+  const source = parseJsonl(id, body);
   sink.header(source.lesson);
   source.steps.forEach((step) => sink.step(step));
   if (source.practice) sink.practice(source.practice);
@@ -87,10 +91,12 @@ export async function loadLesson(id: string, sink: LessonSink, signal?: AbortSig
   let count = 0;
   let failure = null as string | null;
   await streamLesson(id, { ...sink, step: (step) => { count += 1; sink.step(step); }, error: (message) => { failure = message; } }, () => count, signal);
-  if (failure === null) return;
+  if (signal?.aborted || failure === null) return;
   if (count > 0) return sink.error(failure);
   const streamFailure = failure;
-  await loadStatic(id, sink).catch(() => sink.error(streamFailure));
+  await loadStatic(id, sink, signal).catch(() => {
+    if (!signal?.aborted) sink.error(streamFailure);
+  });
 }
 
 export interface ProfileSummary {

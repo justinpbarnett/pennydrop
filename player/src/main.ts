@@ -89,12 +89,13 @@ function renderTicks(): void {
   if (tickCount === playback.timeline.steps.length) return;
   tickCount = playback.timeline.steps.length;
   const practiceStart = playback.timeline.practiceStart;
+  ticks.style.setProperty("--practice-start", `${((practiceStart ?? 0) / total) * 100}%`);
   ticks.replaceChildren(...playback.timeline.steps.map((span, index) => h("i", {
     class: span.step.challenge ? "tick challenge" : "tick",
     style: `left:${(span.start / total) * 100}%`,
     title: span.step.form ? `Practice - ${span.step.form}` : `Step ${span.step.step}`,
     "data-index": String(index),
-  })), ...(practiceStart === null ? [] : [h("b", { class: "practice-divider", style: `left:${(practiceStart / total) * 100}%` }, h("span", {}, "Practice"))]));
+  })), ...(practiceStart === null ? [] : [h("b", { class: "practice-divider" }), h("span", { class: "practice-label" }, "Practice")]));
 }
 
 function renderPracticeBadge(): void {
